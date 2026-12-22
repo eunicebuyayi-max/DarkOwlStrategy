@@ -60,7 +60,15 @@ jobs:
         working-directory: build_app
         run: |
           flutter pub get
-          flutter build apk --release
+          for attempt in 1 2 3 4; do
+            echo "===== BUILD ATTEMPT $attempt OF 4 ====="
+            if flutter build apk --release; then
+              exit 0
+            fi
+            echo "Build failed; waiting before retry..."
+            sleep 60
+          done
+          exit 1
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
