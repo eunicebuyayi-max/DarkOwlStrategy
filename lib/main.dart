@@ -58,36 +58,102 @@ class MarketApi {
   static const base = 'https://biquote.io';
 
   static Future<Map<String, Quote>> latest(List<String> symbols) async {
-    final uri = Uri.parse('$base/api/latest').replace(queryParameters: {
-      'symbols': symbols,
-    });
+    final uri = Uri.parse('$base/api/latest').replace(
+      queryParameters: {'symbols': symbols},
+    );
+
     final res = await http.get(uri).timeout(const Duration(seconds: 12));
-    if (res.statusCode != 200) throw Exception('Quote server HTTP ${res.statusCode}');
+    if (res.statusCode != 200) {
+      throw Exception('Quote server HTTP ${res.statusCode}');
+    }
+
     final decoded = jsonDecode(res.body);
-    final rows = decoded is List ? decoded : (decoded is Map ? (decoded['data'] ?? decoded['quotes'] ?? decoded['results'] ?? []) : []);
     final out = <String, Quote>{};
-    if (rows is List) {
-      for (final item in rows) {
-        if (item is! Map) continue;
-        final m = Map<String, dynamic>.from(item);
-        final sym = '${m['symbol'] ?? m['pair'] ?? m['ticker'] ?? ''}'.toUpperCase();
-        final p = m['price'] ?? m['last'] ?? m['mid'] ?? m['close'];
-        final value = p is num ? p.toDouble() : double.tryParse('$p');
-        if (sym.isNotEmpty && value != null && value > 0) {
-          out[sym] = Quote(sym, value, DateTime.now());
+
+    double? readPrice(dynamic item) {
+      if (item is! Map) return null;
+
+      final m = Map<String, dynamic>.from(item);
+      final candidates = [
+        m['mid'],
+        m['price'],
+        m['close'],
+        m['last'],
+      ];
+
+      for (final candidate in candidates) {
+        final value = candidate is num
+            ? candidate.toDouble()
+            : double.tryParse('$candidate');
+
+        if (value != null && value > 0) return value;
+      }
+
+      final bid = m['bid'];
+      final ask = m['ask'];
+
+      final b = bid is num ? bid.toDouble() : double.tryParse('$bid');
+      final a = ask is num ? ask.toDouble() : double.tryParse('$ask');
+
+      if (b != null && a != null && b > 0 && a > 0) {
+        return (b + a) / 2;
+      }
+
+      return null;
+    }
+
+    void addQuote(String symbol, dynamic item) {
+      final sym = symbol.toUpperCase();
+      if (!symbols.map((e) => e.toUpperCase()).contains(sym)) return;
+
+      final value = item is num
+          ? (item > 0 ? item.toDouble() : null)
+          : readPrice(item);
+
+      if (value != null && value > 0) {
+        out[sym] = Quote(sym, value, DateTime.now());
+      }
+    }
+
+    if (decoded is List) {
+      for (final item in decoded) {
+        if (item is Map) {
+          final m = Map<String, dynamic>.from(item);
+          final symbol =
+              '${m['symbol'] ?? m['pair'] ?? m['ticker'] ?? ''}';
+          if (symbol.isNotEmpty) addQuote(symbol, m);
         }
       }
     } else if (decoded is Map) {
-      decoded.forEach((k, v) {
-        if (v is num) out[k.toUpperCase()] = Quote(k.toUpperCase(), v.toDouble(), DateTime.now());
-        if (v is Map) {
-          final p = v['price'] ?? v['last'] ?? v['mid'] ?? v['close'];
-          final value = p is num ? p.toDouble() : double.tryParse('$p');
-          if (value != null && value > 0) out[k.toUpperCase()] = Quote(k.toUpperCase(), value, DateTime.now());
+      dynamic rows = decoded;
+
+      for (final key in ['data', 'quotes', 'results']) {
+        if (decoded[key] is List || decoded[key] is Map) {
+          rows = decoded[key];
+          break;
         }
-      });
+      }
+
+      if (rows is List) {
+        for (final item in rows) {
+          if (item is Map) {
+            final m = Map<String, dynamic>.from(item);
+            final symbol =
+                '${m['symbol'] ?? m['pair'] ?? m['ticker'] ?? ''}';
+            if (symbol.isNotEmpty) addQuote(symbol, m);
+          }
+        }
+      } else if (rows is Map) {
+        rows.forEach((key, value) {
+          addQuote('$key', value);
+        });
+      }
     }
-    if (out.isEmpty) throw Exception('No quote data recognised. Check Biquote API response format.');
+
+    if (out.isEmpty) {
+      throw Exception('No valid Biquote prices recognised.');
+    }
+
     return out;
   }
 

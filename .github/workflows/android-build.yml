@@ -20,11 +20,20 @@ jobs:
           cache: true
       - name: Create Android project wrapper
         run: flutter create --platforms=android --org com.darkowl.strategy --project-name dark_owl_strategy build_app
-      - name: Copy app source
+      - name: Copy app source and enable internet
         run: |
           cp pubspec.yaml build_app/pubspec.yaml
           rm -rf build_app/lib
           cp -R lib build_app/lib
+          python - <<'PYMANIFEST'
+          from pathlib import Path
+          p = Path("build_app/android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+          if permission not in s:
+              s = s.replace('<application', permission + '\n    <application', 1)
+          p.write_text(s)
+          PYMANIFEST
       - name: Build release APK
         working-directory: build_app
         run: |
