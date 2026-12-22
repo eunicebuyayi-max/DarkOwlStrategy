@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 const gold = Color(0xFFD6AE55);
 const bg = Color(0xFF08090B);
@@ -198,43 +199,36 @@ class Signal {
 }
 
 class StrategyEngine {
-  static Signal? analyse(String pair, List<Candle> c, double price) {
-    if (c.length < 30) return null;
-    final recent = c.sublist(c.length - 25, c.length - 1);
-    final prior = c.sublist(c.length - 12, c.length - 5);
-    final swingHigh = prior.map((x) => x.high).reduce((a, b) => a > b ? a : b);
-    final swingLow = prior.map((x) => x.low).reduce((a, b) => a < b ? a : b);
-    final last = c.last;
-    final atr = recent.map((x) => x.high - x.low).reduce((a,b)=>a+b) / recent.length;
-    if (atr <= 0) return null;
-    final highs = c.sublist(c.length - 8, c.length - 1).map((x)=>x.high).reduce((a, b) => a > b ? a : b);
-    final lows = c.sublist(c.length - 8, c.length - 1).map((x)=>x.low).reduce((a, b) => a < b ? a : b);
-    final bullishSweep = last.low < swingLow && last.close > swingLow && last.close > last.open;
-    final bearishSweep = last.high > swingHigh && last.close < swingHigh && last.close < last.open;
-    final bullishShift = last.close > highs;
-    final bearishShift = last.close < lows;
-    if (bullishSweep && bullishShift) {
-      final stop = last.low - atr * .20;
-      final risk = price - stop;
-      if (risk <= 0 || risk > atr * 3) return null;
-      return Signal(pair:pair, side:'BUY', level:'PDL / recent swing low', entry:price,
-        stop:stop, target1:price+risk*2, target2:price+risk*3,
-        setup:'Low sweep → reclaim → bullish structure break (M5 proxy)',
-        confidence:'MEDIUM', created:DateTime.now());
+  static Signal? analyse(String pair, List<Candle> h1, List<Candle> m5, double price) {
+    if (h1.length < 25 || m5.length < 30) return null;
+    final biasBars=h1.sublist(h1.length-20,h1.length-1);
+    final fast=biasBars.skip(10).map((x)=>x.close).reduce((a,b)=>a+b)/10;
+    final slow=biasBars.map((x)=>x.close).reduce((a,b)=>a+b)/biasBars.length;
+    final bull=fast>slow && h1.last.close>slow;
+    final bear=fast<slow && h1.last.close<slow;
+    final prior=m5.sublist(m5.length-13,m5.length-1);
+    final sh=prior.map((x)=>x.high).reduce((a,b)=>a>b?a:b);
+    final sl=prior.map((x)=>x.low).reduce((a,b)=>a<b?a:b);
+    final structure=m5.sublist(m5.length-7,m5.length-1);
+    final bh=structure.map((x)=>x.high).reduce((a,b)=>a>b?a:b);
+    final bl=structure.map((x)=>x.low).reduce((a,b)=>a<b?a:b);
+    final last=m5.last;
+    final ranges=m5.sublist(m5.length-15,m5.length-1);
+    final atr=ranges.map((x)=>x.high-x.low).reduce((a,b)=>a+b)/ranges.length;
+    if(atr<=0) return null;
+    if(bull && last.low<sl && last.close>sl && last.close>last.open && last.close>bh){
+      final stop=last.low-atr*.15, risk=price-stop;
+      if(risk<=0||risk>atr*3) return null;
+      return Signal(pair:pair,side:'BUY',level:'M15 bullish bias / M5 liquidity sweep',entry:price,stop:stop,target1:price+risk*2,target2:price+risk*3,setup:'M15 bullish bias → M5 sell-side sweep → reclaim → bullish structure break',confidence:'M15 + M5 CONFIRMED',created:DateTime.now());
     }
-    if (bearishSweep && bearishShift) {
-      final stop = last.high + atr * .20;
-      final risk = stop - price;
-      if (risk <= 0 || risk > atr * 3) return null;
-      return Signal(pair:pair, side:'SELL', level:'PDH / recent swing high', entry:price,
-        stop:stop, target1:price-risk*2, target2:price-risk*3,
-        setup:'High sweep → rejection → bearish structure break (M5 proxy)',
-        confidence:'MEDIUM', created:DateTime.now());
+    if(bear && last.high>sh && last.close<sh && last.close<last.open && last.close<bl){
+      final stop=last.high+atr*.15, risk=stop-price;
+      if(risk<=0||risk>atr*3) return null;
+      return Signal(pair:pair,side:'SELL',level:'M15 bearish bias / M5 liquidity sweep',entry:price,stop:stop,target1:price-risk*2,target2:price-risk*3,setup:'M15 bearish bias → M5 buy-side sweep → rejection → bearish structure break',confidence:'M15 + M5 CONFIRMED',created:DateTime.now());
     }
     return null;
   }
 }
-
 class OwlHome extends StatefulWidget {
   const OwlHome({super.key});
   @override
@@ -242,6 +236,7 @@ class OwlHome extends StatefulWidget {
 }
 
 class _OwlHomeState extends State<OwlHome> {
+  final FlutterLocalNotificationsPlugin notifications = FlutterLocalNotificationsPlugin();
   int tab = 0;
   bool scanning = false, busy = false;
   Timer? timer;
@@ -260,6 +255,9 @@ class _OwlHomeState extends State<OwlHome> {
   void dispose() { timer?.cancel(); super.dispose(); }
 
   Future<void> _load() async {
+    const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await notifications.initialize(const InitializationSettings(android: androidSettings));
+    await notifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.requestNotificationsPermission();
     final p = await SharedPreferences.getInstance();
     final raw = p.getString('history') ?? '[]';
     try { history = (jsonDecode(raw) as List).map((e)=>Signal.fromJson(Map<String,dynamic>.from(e))).toList(); } catch (_) {}
@@ -268,6 +266,19 @@ class _OwlHomeState extends State<OwlHome> {
       try { final m = Map<String,dynamic>.from(jsonDecode(prefs)); enabled = {for(final pair in pairs) pair:(m[pair] ?? true) as bool}; } catch (_) {}
     }
     if (mounted) setState(() {});
+  }
+  Future<void> _notifySignal(Signal signal) async {
+    final details=NotificationDetails(android:AndroidNotificationDetails('dark_owl_signals','Dark Owl Signals',channelDescription:'Confirmed trading setup alerts',importance:Importance.max,priority:Priority.high,playSound:true,enableVibration:true,styleInformation:BigTextStyleInformation('${signal.pair} ${signal.side}\nEntry: ${fmt(signal.entry)}  Stop: ${fmt(signal.stop)}\nTP1: ${fmt(signal.target1)}  TP2: ${fmt(signal.target2)}\n${signal.setup}')));
+    await notifications.show(signal.pair.hashCode & 0x7fffffff,'DARK OWL — ${signal.side}','${signal.pair} • ${signal.confidence}',details);
+  }
+
+  void _evaluateOutcomes(Map<String, Quote> current) {
+    for(final signal in history.where((x)=>x.outcome=='OPEN')) {
+      final q=current[signal.pair]; if(q==null) continue;
+      final stopped=signal.side=='BUY'?q.price<=signal.stop:q.price>=signal.stop;
+      final target=signal.side=='BUY'?q.price>=signal.target1:q.price<=signal.target1;
+      if(stopped||target) signal.outcome=target?'WIN':'LOSS';
+    }
   }
   Future<void> _save() async {
     final p = await SharedPreferences.getInstance();
@@ -304,8 +315,9 @@ class _OwlHomeState extends State<OwlHome> {
         final quote = q[pair];
         if (quote == null) continue;
         try {
-          final candles = await MarketApi.candles(pair, '5m');
-          final sig = StrategyEngine.analyse(pair, candles, quote.price);
+          final h1 = await MarketApi.candles(pair, '15m');
+          final m5 = await MarketApi.candles(pair, '5m');
+          final sig = StrategyEngine.analyse(pair, h1, m5, quote.price);
           if (sig != null && inSignalSession) {
             final last = cooldown[pair];
             if (last == null || DateTime.now().difference(last).inMinutes >= 60) {
@@ -317,13 +329,14 @@ class _OwlHomeState extends State<OwlHome> {
       if (!mounted) return;
       setState(() {
         quotes = q;
+        _evaluateOutcomes(q);
         lastScan = DateTime.now();
         signals.insertAll(0, newSignals);
         if (signals.length > 30) signals = signals.take(30).toList();
         status = newSignals.isNotEmpty ? 'DARK OWL SIGNAL DETECTED' :
           (inSignalSession ? 'SCAN COMPLETE — no confirmed setup' : 'OWL WATCHING — outside signal hours');
       });
-      for (final s in newSignals) { history.insert(0,s); }
+      for (final s in newSignals) { history.insert(0,s); await _notifySignal(s); }
       await _save();
     } catch (e) {
       if (mounted) setState(()=>status='DATA ERROR — ${e.toString().replaceFirst('Exception: ','')}');
