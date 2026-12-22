@@ -198,33 +198,166 @@ class Signal {
     outcome:j['outcome'] ?? 'OPEN');
 }
 
-class StrategyEngine {
-  static Signal? analyse(String pair, List<Candle> h1, List<Candle> m5, double price) {
-    if (h1.length < 25 || m5.length < 30) return null;
-    final biasBars=h1.sublist(h1.length-20,h1.length-1);
-    final fast=biasBars.skip(10).map((x)=>x.close).reduce((a,b)=>a+b)/10;
-    final slow=biasBars.map((x)=>x.close).reduce((a,b)=>a+b)/biasBars.length;
-    final bull=fast>slow && h1.last.close>slow;
-    final bear=fast<slow && h1.last.close<slow;
-    final prior=m5.sublist(m5.length-13,m5.length-1);
-    final sh=prior.map((x)=>x.high).reduce((a,b)=>a>b?a:b);
-    final sl=prior.map((x)=>x.low).reduce((a,b)=>a<b?a:b);
-    final structure=m5.sublist(m5.length-7,m5.length-1);
-    final bh=structure.map((x)=>x.high).reduce((a,b)=>a>b?a:b);
-    final bl=structure.map((x)=>x.low).reduce((a,b)=>a<b?a:b);
-    final last=m5.last;
-    final ranges=m5.sublist(m5.length-15,m5.length-1);
-    final atr=ranges.map((x)=>x.high-x.low).reduce((a,b)=>a+b)/ranges.length;
-    if(atr<=0) return null;
-    if(bull && last.low<sl && last.close>sl && last.close>last.open && last.close>bh){
-      final stop=last.low-atr*.15, risk=price-stop;
-      if(risk<=0||risk>atr*3) return null;
-      return Signal(pair:pair,side:'BUY',level:'M15 bullish bias / M5 liquidity sweep',entry:price,stop:stop,target1:price+risk*2,target2:price+risk*3,setup:'M15 bullish bias → M5 sell-side sweep → reclaim → bullish structure break',confidence:'M15 + M5 CONFIRMED',created:DateTime.now());
+class MarketLevels {
+  final Map<String,double> values;
+  MarketLevels(this.values);
+  double? operator [](String key)=>values[key];
+  Iterable<double> get all=>values.values;
+  static MarketLevels fromCandles(List<Candle> bars) {
+    final out=<String,double>{};
+    if(bars.isEmpty) return MarketLevels(out);
+    DateTime eat(DateTime t)=>t.toUtc().add(const Duration(hours:3));
+    final today=eat(DateTime.now().toUtc());
+    final day=DateTime(today.year,today.month,today.day);
+    final prev=day.subtract(const Duration(days:1));
+    final current=<Candle>[], previous=<Candle>[];
+    for(final c in bars) {
+      final t=eat(c.time);
+      final d=DateTime(t.year,t.month,t.day);
+      if(d==day) current.add(c);
+      if(d==prev) previous.add(c);
     }
-    if(bear && last.high>sh && last.close<sh && last.close<last.open && last.close<bl){
-      final stop=last.high+atr*.15, risk=stop-price;
-      if(risk<=0||risk>atr*3) return null;
-      return Signal(pair:pair,side:'SELL',level:'M15 bearish bias / M5 liquidity sweep',entry:price,stop:stop,target1:price-risk*2,target2:price-risk*3,setup:'M15 bearish bias → M5 buy-side sweep → rejection → bearish structure break',confidence:'M15 + M5 CONFIRMED',created:DateTime.now());
+    if(previous.isNotEmpty) {
+      out['PDH']=previous.map((c)=>c.high).reduce(math.max);
+      out['PDL']=previous.map((c)=>c.low).reduce(math.min);
+    }
+    void session(String name,int from,int to) {
+      final selected=current.where((c) {
+        final t=eat(c.time);
+        final m=t.hour*60+t.minute;
+        return m>=from*60 && m<to*60;
+      }).toList();
+      if(selected.isNotEmpty) {
+        out['$name High']=selected.map((c)=>c.high).reduce(math.max);
+        out['$name Low']=selected.map((c)=>c.low).reduce(math.min);
+      }
+    }
+    session('Asian',3,11);
+    session('London',10,13);
+    session('New York',16,19);
+    return MarketLevels(out);
+  }
+}
+
+class StrategyEngine {
+  static List<int> _swingHighs(List<Candle> b) {
+    final r=<int>[];
+    for(int i=2;i<b.length-2;i++) {
+      if(b[i].high>b[i-1].high && b[i].high>b[i-2].high &&
+         b[i].high>=b[i+1].high && b[i].high>=b[i+2].high) r.add(i);
+    }
+    return r;
+  }
+  static List<int> _swingLows(List<Candle> b) {
+    final r=<int>[];
+    for(int i=2;i<b.length-2;i++) {
+      if(b[i].low<b[i-1].low && b[i].low<b[i-2].low &&
+         b[i].low<=b[i+1].low && b[i].low<=b[i+2].low) r.add(i);
+    }
+    return r;
+  }
+  static bool _bullReject(Candle c,Candle? prev) {
+    final range=c.high-c.low;
+    if(range<=0 || c.close<=c.open) return false;
+    final body=(c.close-c.open).abs();
+    final lower=math.min(c.open,c.close)-c.low;
+    final engulf=prev!=null && prev.close<prev.open && c.close>prev.open && c.open<prev.close;
+    return engulf || (lower>=body*1.5 && (c.high-c.close)<=range*.25);
+  }
+  static bool _bearReject(Candle c,Candle? prev) {
+    final range=c.high-c.low;
+    if(range<=0 || c.close>=c.open) return false;
+    final body=(c.close-c.open).abs();
+    final upper=c.high-math.max(c.open,c.close);
+    final engulf=prev!=null && prev.close>prev.open && c.close<prev.open && c.open>prev.close;
+    return engulf || (upper>=body*1.5 && (c.close-c.low)<=range*.25);
+  }
+  static Signal? analyse(String pair,List<Candle> m15,List<Candle> m5,double price) {
+    if(m15.length<35 || m5.length<45) return null;
+    final now=DateTime.now().toUtc();
+    final closed15=m15.where((c)=>c.time.toUtc().add(const Duration(minutes:15)).isBefore(now) || c.time.toUtc().add(const Duration(minutes:15)).isAtSameMomentAs(now)).toList();
+    final closed5=m5.where((c)=>c.time.toUtc().add(const Duration(minutes:5)).isBefore(now) || c.time.toUtc().add(const Duration(minutes:5)).isAtSameMomentAs(now)).toList();
+    if(closed15.length<30 || closed5.length<35) return null;
+    final levels=MarketLevels.fromCandles(closed15.length>250?closed15.sublist(closed15.length-250):closed15);
+    final highs=_swingHighs(closed15), lows=_swingLows(closed15);
+    if(highs.length<2 || lows.length<2) return null;
+    final h1=closed15[highs[highs.length-1]].high, h0=closed15[highs[highs.length-2]].high;
+    final l1=closed15[lows[lows.length-1]].low, l0=closed15[lows[lows.length-2]].low;
+    final bullish=h1>h0 && l1>l0;
+    final bearish=h1<h0 && l1<l0;
+    if(!bullish && !bearish) return null;
+
+    final b=closed5.length>100?closed5.sublist(closed5.length-100):closed5;
+    final last=b.last, prev=b.length>1?b[b.length-2]:null;
+    final levelMap=levels.values;
+    final supports=<MapEntry<String,double>>[
+      ...levelMap.entries.where((e)=>e.key.endsWith('Low')),
+      ...lows.reversed.take(5).map((i)=>MapEntry('M15 Support',closed15[i].low))
+    ];
+    final resistances=<MapEntry<String,double>>[
+      ...levelMap.entries.where((e)=>e.key.endsWith('High')),
+      ...highs.reversed.take(5).map((i)=>MapEntry('M15 Resistance',closed15[i].high))
+    ];
+    final recentStart=math.max(5,b.length-30);
+    if(bullish) {
+      for(int si=recentStart;si<b.length-8;si++) {
+        final sweep=b[si];
+        final swept=supports.where((e)=>sweep.low<e.value && sweep.close>e.value).toList();
+        if(swept.isEmpty) continue;
+        final priorHighs=_swingHighs(b.sublist(0,si));
+        if(priorHighs.isEmpty) continue;
+        final chochLevel=b[priorHighs.last].high;
+        int ci=-1;
+        for(int j=si+1;j<b.length-5;j++) { if(b[j].close>chochLevel){ci=j;break;} }
+        if(ci<0) continue;
+        final bosLevel=b.sublist(ci).take(b.length-ci-1).fold<double>(0,(v,c)=>math.max(v,c.high));
+        int bi=-1;
+        for(int j=ci+1;j<b.length-3;j++) { if(b[j].close>bosLevel){bi=j;break;} }
+        if(bi<0) continue;
+        for(int gi=math.max(2,si-20);gi<ci;gi++) {
+          final upper=b[gi-2].low, lower=b[gi].high;
+          if(upper<=lower) continue;
+          final flipped=b.skip(gi+1).take(ci-gi).any((c)=>c.close>upper);
+          if(!flipped) continue;
+          final touched=last.low<=upper && last.high>=lower;
+          if(!touched || !_bullReject(last,prev) || last.close<upper) continue;
+          final stop=sweep.low-(sweep.high-sweep.low)*.10, entry=last.close, risk=entry-stop;
+          if(risk<=0) continue;
+          final above=resistances.map((e)=>e.value).where((v)=>v>entry).toList()..sort();
+          final tp2=above.isNotEmpty?above.first:entry+risk*3;
+          return Signal(pair:pair,side:'BUY',level:swept.first.key,entry:entry,stop:stop,target1:entry+risk*2,target2:tp2,setup:'PD/session/support sweep → reclaim → M5 CHoCH → BOS → bullish iFVG retest → bullish rejection',confidence:'M15 BULLISH • M5 CONFIRMED',created:last.time.toLocal());
+        }
+      }
+    }
+    if(bearish) {
+      for(int si=recentStart;si<b.length-8;si++) {
+        final sweep=b[si];
+        final swept=resistances.where((e)=>sweep.high>e.value && sweep.close<e.value).toList();
+        if(swept.isEmpty) continue;
+        final priorLows=_swingLows(b.sublist(0,si));
+        if(priorLows.isEmpty) continue;
+        final chochLevel=b[priorLows.last].low;
+        int ci=-1;
+        for(int j=si+1;j<b.length-5;j++) { if(b[j].close<chochLevel){ci=j;break;} }
+        if(ci<0) continue;
+        final bosLevel=b.sublist(ci).take(b.length-ci-1).fold<double>(double.infinity,(v,c)=>math.min(v,c.low));
+        int bi=-1;
+        for(int j=ci+1;j<b.length-3;j++) { if(b[j].close<bosLevel){bi=j;break;} }
+        if(bi<0) continue;
+        for(int gi=math.max(2,si-20);gi<ci;gi++) {
+          final lower=b[gi-2].high, upper=b[gi].low;
+          if(lower>=upper) continue;
+          final flipped=b.skip(gi+1).take(ci-gi).any((c)=>c.close<lower);
+          if(!flipped) continue;
+          final touched=last.high>=lower && last.low<=upper;
+          if(!touched || !_bearReject(last,prev) || last.close>lower) continue;
+          final stop=sweep.high+(sweep.high-sweep.low)*.10, entry=last.close, risk=stop-entry;
+          if(risk<=0) continue;
+          final below=supports.map((e)=>e.value).where((v)=>v<entry).toList()..sort((a,b)=>b.compareTo(a));
+          final tp2=below.isNotEmpty?below.first:entry-risk*3;
+          return Signal(pair:pair,side:'SELL',level:swept.first.key,entry:entry,stop:stop,target1:entry-risk*2,target2:tp2,setup:'PD/session/resistance sweep → reclaim → M5 CHoCH → BOS → bearish iFVG retest → bearish rejection',confidence:'M15 BEARISH • M5 CONFIRMED',created:last.time.toLocal());
+        }
+      }
     }
     return null;
   }
@@ -315,13 +448,15 @@ class _OwlHomeState extends State<OwlHome> {
         final quote = q[pair];
         if (quote == null) continue;
         try {
-          final h1 = await MarketApi.candles(pair, '15m');
+          final m15 = await MarketApi.candles(pair, '15m');
           final m5 = await MarketApi.candles(pair, '5m');
-          final sig = StrategyEngine.analyse(pair, h1, m5, quote.price);
+          final sig = StrategyEngine.analyse(pair, m15, m5, quote.price);
           if (sig != null && inSignalSession) {
-            final last = cooldown[pair];
-            if (last == null || DateTime.now().difference(last).inMinutes >= 60) {
-              newSignals.add(sig); cooldown[pair] = DateTime.now();
+            final now = DateTime.now();
+            final todayCount = history.where((x) => x.created.year == now.year && x.created.month == now.month && x.created.day == now.day).length + newSignals.length;
+            final last = cooldown[pair] ?? history.where((x)=>x.pair==pair).fold<DateTime?>(null,(v,x)=>v==null||x.created.isAfter(v)?x.created:v);
+            if (todayCount < 3 && (last == null || now.difference(last).inMinutes >= 60)) {
+              newSignals.add(sig); cooldown[pair] = now;
             }
           }
         } catch (_) {}
@@ -334,7 +469,7 @@ class _OwlHomeState extends State<OwlHome> {
         signals.insertAll(0, newSignals);
         if (signals.length > 30) signals = signals.take(30).toList();
         status = newSignals.isNotEmpty ? 'DARK OWL SIGNAL DETECTED' :
-          (inSignalSession ? 'SCAN COMPLETE — no confirmed setup' : 'OWL WATCHING — outside signal hours');
+          (inSignalSession ? 'OWL WATCHING — no V3 setup confirmed' : 'OWL WATCHING — scan only / outside hunting hours');
       });
       for (final s in newSignals) { history.insert(0,s); await _notifySignal(s); }
       await _save();
