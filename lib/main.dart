@@ -310,7 +310,7 @@ class StrategyEngine {
         int ci=-1;
         for(int j=si+1;j<b.length-5;j++) { if(b[j].close>chochLevel){ci=j;break;} }
         if(ci<0) continue;
-        final bosLevel=b.sublist(ci).take(b.length-ci-1).fold<double>(0,(v,c)=>math.max(v,c.high).toDouble());
+        final bosLevel=b[ci].high;
         int bi=-1;
         for(int j=ci+1;j<b.length-3;j++) { if(b[j].close>bosLevel){bi=j;break;} }
         if(bi<0) continue;
@@ -340,7 +340,7 @@ class StrategyEngine {
         int ci=-1;
         for(int j=si+1;j<b.length-5;j++) { if(b[j].close<chochLevel){ci=j;break;} }
         if(ci<0) continue;
-        final bosLevel=b.sublist(ci).take(b.length-ci-1).fold<double>(double.infinity,(v,c)=>math.min(v,c.low).toDouble());
+        final bosLevel=b[ci].low;
         int bi=-1;
         for(int j=ci+1;j<b.length-3;j++) { if(b[j].close<bosLevel){bi=j;break;} }
         if(bi<0) continue;
