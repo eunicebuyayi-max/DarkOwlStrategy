@@ -382,15 +382,35 @@ class _OwlHomeState extends State<OwlHome> {
   DateTime? lastScan;
   final Map<String, DateTime> cooldown = {};
 
+  late final Future<void> notificationsReady;
+
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() {
+    super.initState();
+    notificationsReady = _initializeNotifications();
+    _load();
+  }
   @override
   void dispose() { timer?.cancel(); super.dispose(); }
 
-  Future<void> _load() async {
+  Future<void> _initializeNotifications() async {
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
     await notifications.initialize(const InitializationSettings(android: androidSettings));
-    await notifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.requestNotificationsPermission();
+    final android = notifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (android != null) {
+      await android.createNotificationChannel(const AndroidNotificationChannel(
+        'dark_owl_signals_v2',
+        'Dark Owl Signal Alerts',
+        description: 'Sound and vibration alerts for confirmed Dark Owl BUY and SELL setups',
+        importance: Importance.max,
+        playSound: true,
+        enableVibration: true,
+      ));
+      await android.requestNotificationsPermission();
+    }
+  }
+
+  Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
     final raw = p.getString('history') ?? '[]';
     try { history = (jsonDecode(raw) as List).map((e)=>Signal.fromJson(Map<String,dynamic>.from(e))).toList(); } catch (_) {}
@@ -401,8 +421,54 @@ class _OwlHomeState extends State<OwlHome> {
     if (mounted) setState(() {});
   }
   Future<void> _notifySignal(Signal signal) async {
-    final details=NotificationDetails(android:AndroidNotificationDetails('dark_owl_signals','Dark Owl Signals',channelDescription:'Confirmed trading setup alerts',importance:Importance.max,priority:Priority.high,playSound:true,enableVibration:true,styleInformation:BigTextStyleInformation('${signal.pair} ${signal.side}\nEntry: ${fmt(signal.entry)}  Stop: ${fmt(signal.stop)}\nTP1: ${fmt(signal.target1)}  TP2: ${fmt(signal.target2)}\n${signal.setup}')));
-    await notifications.show(signal.pair.hashCode & 0x7fffffff,'DARK OWL — ${signal.side}','${signal.pair} • ${signal.confidence}',details);
+    try {
+      await notificationsReady;
+      const channel = 'dark_owl_signals_v2';
+      final details = NotificationDetails(android: AndroidNotificationDetails(
+        channel,
+        'Dark Owl Signal Alerts',
+        channelDescription: 'Confirmed trading setup alerts',
+        importance: Importance.max,
+        priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
+        styleInformation: BigTextStyleInformation(
+          '${signal.pair} ${signal.side}\nEntry: ${fmt(signal.entry)}  Stop: ${fmt(signal.stop)}\nTP1: ${fmt(signal.target1)}  TP2: ${fmt(signal.target2)}\n${signal.setup}',
+        ),
+      ));
+      await notifications.show(
+        signal.pair.hashCode & 0x7fffffff,
+        'DARK OWL — ${signal.side}',
+        '${signal.pair} • ${signal.confidence}',
+        details,
+      );
+    } catch (e) {
+      if (mounted) setState(() => status = 'SIGNAL SAVED — notification error: $e');
+    }
+  }
+
+  Future<void> _sendTestNotification() async {
+    try {
+      await notificationsReady;
+      const channel = 'dark_owl_signals_v2';
+      await notifications.show(
+        0,
+        'DARK OWL — TEST ALERT',
+        'Notifications are working. Confirmed BUY/SELL alerts are enabled.',
+        const NotificationDetails(android: AndroidNotificationDetails(
+          channel,
+          'Dark Owl Signal Alerts',
+          channelDescription: 'Confirmed trading setup alerts',
+          importance: Importance.max,
+          priority: Priority.high,
+          playSound: true,
+          enableVibration: true,
+        )),
+      );
+      if (mounted) setState(() => status = 'TEST ALERT SENT — check your notification shade');
+    } catch (e) {
+      if (mounted) setState(() => status = 'NOTIFICATION TEST FAILED — $e');
+    }
   }
 
   void _evaluateOutcomes(Map<String, Quote> current) {
@@ -668,6 +734,17 @@ class _OwlHomeState extends State<OwlHome> {
     const ListTile(contentPadding:EdgeInsets.zero,title:Text('Scan frequency'),subtitle:Text('Every 60 seconds while scanner is active')),
     const ListTile(contentPadding:EdgeInsets.zero,title:Text('Signal cooldown'),subtitle:Text('1 hour per pair')),
     const ListTile(contentPadding:EdgeInsets.zero,title:Text('Execution'),subtitle:Text('Alerts only — no automatic trades')),
+    const Divider(color:Colors.white12),
+    ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Test notifications'),
+      subtitle: const Text('Send a test alert with sound and vibration'),
+      trailing: IconButton(
+        tooltip: 'Send test notification',
+        onPressed: _sendTestNotification,
+        icon: const Icon(Icons.notifications_active, color: gold),
+      ),
+    ),
     const Divider(color:Colors.white12),
     const Text('DATA PROVIDER',style:TextStyle(color:gold,fontWeight:FontWeight.bold)),
     const ListTile(contentPadding:EdgeInsets.zero,title:Text('Biquote REST API'),subtitle:Text('https://biquote.io')),
