@@ -218,8 +218,8 @@ class MarketLevels {
       if(d==prev) previous.add(c);
     }
     if(previous.isNotEmpty) {
-      out['PDH']=previous.map((c)=>c.high).reduce(math.max);
-      out['PDL']=previous.map((c)=>c.low).reduce(math.min);
+      out['PDH']=previous.map((c)=>c.high).reduce((a,b)=>math.max(a,b).toDouble());
+      out['PDL']=previous.map((c)=>c.low).reduce((a,b)=>math.min(a,b).toDouble());
     }
     void session(String name,int from,int to) {
       final selected=current.where((c) {
@@ -298,7 +298,7 @@ class StrategyEngine {
       ...levelMap.entries.where((e)=>e.key.endsWith('High')),
       ...highs.reversed.take(5).map((i)=>MapEntry('M15 Resistance',closed15[i].high))
     ];
-    final recentStart=math.max(5,b.length-30);
+    final recentStart=math.max(5,b.length-30).toInt();
     if(bullish) {
       for(int si=recentStart;si<b.length-8;si++) {
         final sweep=b[si];
@@ -310,11 +310,11 @@ class StrategyEngine {
         int ci=-1;
         for(int j=si+1;j<b.length-5;j++) { if(b[j].close>chochLevel){ci=j;break;} }
         if(ci<0) continue;
-        final bosLevel=b.sublist(ci).take(b.length-ci-1).fold<double>(0,(v,c)=>math.max(v,c.high));
+        final bosLevel=b.sublist(ci).take(b.length-ci-1).fold<double>(0,(v,c)=>math.max(v,c.high).toDouble());
         int bi=-1;
         for(int j=ci+1;j<b.length-3;j++) { if(b[j].close>bosLevel){bi=j;break;} }
         if(bi<0) continue;
-        for(int gi=math.max(2,si-20);gi<ci;gi++) {
+        for(int gi=math.max(2,si-20).toInt();gi<ci;gi++) {
           final upper=b[gi-2].low, lower=b[gi].high;
           if(upper<=lower) continue;
           final flipped=b.skip(gi+1).take(ci-gi).any((c)=>c.close>upper);
@@ -340,7 +340,7 @@ class StrategyEngine {
         int ci=-1;
         for(int j=si+1;j<b.length-5;j++) { if(b[j].close<chochLevel){ci=j;break;} }
         if(ci<0) continue;
-        final bosLevel=b.sublist(ci).take(b.length-ci-1).fold<double>(double.infinity,(v,c)=>math.min(v,c.low));
+        final bosLevel=b.sublist(ci).take(b.length-ci-1).fold<double>(double.infinity,(v,c)=>math.min(v,c.low).toDouble());
         int bi=-1;
         for(int j=ci+1;j<b.length-3;j++) { if(b[j].close<bosLevel){bi=j;break;} }
         if(bi<0) continue;
