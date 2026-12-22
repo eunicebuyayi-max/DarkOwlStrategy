@@ -11,6 +11,8 @@ dependencies:
     sdk: flutter
   http: ^1.2.2
   shared_preferences: ^2.3.2
+  flutter_local_notifications: ^19.0.0
+  fl_chart: ^0.71.0
 
 dev_dependencies:
   flutter_test:
