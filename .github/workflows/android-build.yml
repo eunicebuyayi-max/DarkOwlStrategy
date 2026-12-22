@@ -30,8 +30,11 @@ jobs:
           p = Path("build_app/android/app/src/main/AndroidManifest.xml")
           s = p.read_text()
           permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+          notification_permission = '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
           if permission not in s:
               s = s.replace('<application', permission + '\n    <application', 1)
+          if notification_permission not in s:
+              s = s.replace('<application', notification_permission + '\n    <application', 1)
           p.write_text(s)
           PYMANIFEST
       - name: Enable Android core library desugaring
