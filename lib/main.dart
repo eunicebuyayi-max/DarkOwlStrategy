@@ -422,7 +422,9 @@ class _OwlHomeState extends State<OwlHome> {
   bool get inSignalSession {
     final now = DateTime.now().toUtc().add(const Duration(hours:3));
     final m = now.hour * 60 + now.minute;
-    return (m >= 600 && m < 780) || (m >= 900 && m < 1140);
+    return (m >= 240 && m < 540) ||
+           (m >= 600 && m < 780) ||
+           (m >= 900 && m < 1140);
   }
 
   void _toggleScan() {
