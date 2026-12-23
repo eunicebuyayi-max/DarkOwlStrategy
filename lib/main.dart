@@ -525,6 +525,7 @@ class _OwlHomeState extends State<OwlHome> {
         _scannerOwner = this;
         if (mounted) setState(() { scanning = true; status = 'SCANNER RESTORED — running in background'; });
         _sharedScanTimer ??= Timer.periodic(const Duration(seconds: 60), (_) => _scannerOwner?._scan());
+        await _showScannerNotification(detail: 'SCANNER RESTORED • MARKET IS BEING REFRESHED EVERY 60 SECONDS');
         _scan();
       }
     }
@@ -536,7 +537,7 @@ class _OwlHomeState extends State<OwlHome> {
       final initialized = await FlutterBackground.initialize(
         androidConfig: const FlutterBackgroundAndroidConfig(
           notificationTitle: 'DARK OWL — SCANNING ACTIVE',
-          notificationText: 'Market scanner refreshes every 60 seconds',
+          notificationText: 'MARKET IS BEING REFRESHED • automatic 60-second scanning',
           notificationImportance: AndroidNotificationImportance.normal,
           enableWifiLock: true,
         ),
@@ -685,8 +686,8 @@ class _OwlHomeState extends State<OwlHome> {
       _scannerOwner = this;
       await (await SharedPreferences.getInstance()).setBool('scanner_running', true);
       if (mounted) setState(() { scanning = true; status = sessionStatus; });
-      _showScannerNotification();
-      _scan();
+      await _showScannerNotification(detail: 'MARKET IS BEING REFRESHED • next refresh in 60 seconds');
+      await _scan();
       _sharedScanTimer ??= Timer.periodic(const Duration(seconds: 60), (_) => _scannerOwner?._scan());
     }
   }
@@ -697,6 +698,9 @@ class _OwlHomeState extends State<OwlHome> {
     if (active.isEmpty) { if (mounted) setState(()=>status='Enable at least one pair in Settings.'); return; }
     busy = true;
     if (mounted) setState(() { status = sessionStatus; });
+    if (scanning) {
+      await _showScannerNotification(detail: 'REFRESHING MARKET NOW • ${active.join(' • ')}');
+    }
     try {
       final q = await MarketApi.latest(active);
       final newSignals = <Signal>[];
