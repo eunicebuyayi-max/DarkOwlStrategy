@@ -498,10 +498,11 @@ class _OwlHomeState extends State<OwlHome> {
     final m = eatNow.hour * 60 + eatNow.minute;
     if (m >= 1260 || m < 180) return 'OWL SLEEPING'; // 21:00–03:00
     if (m >= 240 && m < 540) return 'EARLY OWL - WATCHING'; // 04:00–09:00
-    if (m >= 180 && m < 660) return 'SCANNING'; // Asian scan-only; London takes priority at 10:00
-    if (m >= 600 && m < 780) return 'HUNTING - LONDON';
-    if (m >= 900 && m < 1080) return 'HUNTING - BEST TIME';
-    if (m >= 960 && m < 1140) return 'HUNTING - NEW YORK';
+    if (m >= 900 && m < 1080) return 'HUNTING - BEST TIME'; // 15:00–18:00
+    if (m >= 600 && m < 780) return 'HUNTING - LONDON'; // 10:00–13:00
+    if (m >= 960 && m < 1140) return 'HUNTING - NEW YORK'; // 16:00–19:00
+    if (m >= 180 && m < 660) return 'SCANNING'; // Asian 03:00–11:00, no signals
+    if (m >= 780 && m < 900) return 'SCANNING'; // 13:00–15:00, scan only
     return 'OWL RESTING - NO SIGNALS';
   }
 
@@ -536,8 +537,11 @@ class _OwlHomeState extends State<OwlHome> {
           final huntingNow = inSignalSession;
           final sig = huntingNow ? StrategyEngine.analyse(pair, m15, m5, quote.price) : null;
           if (sig != null && huntingNow) {
-            final now = DateTime.now();
-            final todayCount = history.where((x) => x.created.year == now.year && x.created.month == now.month && x.created.day == now.day).length + newSignals.length;
+            final now = eatNow;
+            final todayCount = history.where((x) {
+              final createdEat = x.created.toUtc().add(const Duration(hours:3));
+              return createdEat.year == now.year && createdEat.month == now.month && createdEat.day == now.day;
+            }).length + newSignals.length;
             final last = cooldown[pair] ?? history.where((x)=>x.pair==pair).fold<DateTime?>(null,(v,x)=>v==null||x.created.isAfter(v)?x.created:v);
             if (todayCount < 3 && (last == null || now.difference(last).inMinutes >= 60)) {
               newSignals.add(sig); cooldown[pair] = now;
@@ -639,7 +643,11 @@ class _OwlHomeState extends State<OwlHome> {
       Row(children:[
         Icon(scanning?Icons.radar:Icons.pause_circle_outline,color:scanning?gold:Colors.white54),
         const SizedBox(width:8),
-        Expanded(child:Text(status,maxLines:3,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w600))),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text(status,maxLines:3,style:const TextStyle(fontSize:12,fontWeight:FontWeight.w600)),
+          const SizedBox(height:3),
+          Text('AFRICA/NAIROBI • EAT  ${TimeOfDay(hour:eatNow.hour,minute:eatNow.minute).format(context)}',style:const TextStyle(color:Colors.white38,fontSize:9,letterSpacing:.4))
+        ])),
         if(busy) const SizedBox(width:16,height:16,child:CircularProgressIndicator(strokeWidth:2,color:gold))
       ]),
       const SizedBox(height:12),
