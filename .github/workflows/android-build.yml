@@ -25,6 +25,7 @@ jobs:
           cp pubspec.yaml build_app/pubspec.yaml
           rm -rf build_app/lib
           cp -R lib build_app/lib
+          rm -rf build_app/test
           if [ -d test ]; then cp -R test build_app/test; fi
           python - <<'PYMANIFEST'
           from pathlib import Path
