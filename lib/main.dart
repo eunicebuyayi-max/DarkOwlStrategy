@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_background/flutter_background.dart';
 
 const gold = Color(0xFFD6AE55);
 const bg = Color(0xFF08090B);
@@ -13,7 +14,10 @@ const green = Color(0xFF20C77A);
 const red = Color(0xFFE45454);
 const pairs = ['XAUUSD', 'EURUSD', 'GBPUSD', 'BTCUSD'];
 
-void main() => runApp(const DarkOwlApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const DarkOwlApp());
+}
 
 class DarkOwlApp extends StatelessWidget {
   const DarkOwlApp({super.key});
@@ -382,6 +386,8 @@ class _OwlHomeState extends State<OwlHome> {
   Map<String, MarketLevels> levelsByPair = {};
   DateTime? lastScan;
   final Map<String, DateTime> cooldown = {};
+  static Timer? _sharedScanTimer;
+  static _OwlHomeState? _scannerOwner;
 
   late final Future<void> notificationsReady;
 
@@ -389,10 +395,14 @@ class _OwlHomeState extends State<OwlHome> {
   void initState() {
     super.initState();
     notificationsReady = _initializeNotifications();
+    _scannerOwner = this;
     _load();
   }
   @override
-  void dispose() { timer?.cancel(); super.dispose(); }
+  void dispose() {
+    // Keep the shared scan timer alive while Android runs the foreground service.
+    super.dispose();
+  }
 
   Future<void> _initializeNotifications() async {
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -423,12 +433,38 @@ class _OwlHomeState extends State<OwlHome> {
     final p = await SharedPreferences.getInstance();
     final raw = p.getString('history') ?? '[]';
     try { history = (jsonDecode(raw) as List).map((e)=>Signal.fromJson(Map<String,dynamic>.from(e))).toList(); } catch (_) {}
+    final wasScanning = p.getBool('scanner_running') ?? false;
     final prefs = p.getString('enabled');
     if (prefs != null) {
       try { final m = Map<String,dynamic>.from(jsonDecode(prefs)); enabled = {for(final pair in pairs) pair:(m[pair] ?? true) as bool}; } catch (_) {}
     }
+    if (wasScanning) {
+      final ready = await _startBackgroundExecution();
+      if (ready) {
+        _scannerOwner = this;
+        if (mounted) setState(() { scanning = true; status = 'SCANNER RESTORED — running in background'; });
+        _sharedScanTimer ??= Timer.periodic(const Duration(seconds: 60), (_) => _scannerOwner?._scan());
+        _scan();
+      }
+    }
     if (mounted) setState(() {});
   }
+
+  Future<bool> _startBackgroundExecution() async {
+    try {
+      final initialized = await FlutterBackground.initialize(
+        androidConfig: const FlutterBackgroundAndroidConfig(
+          notificationTitle: 'DARK OWL — SCANNING ACTIVE',
+          notificationText: 'Market scanner refreshes every 60 seconds',
+          notificationImportance: AndroidNotificationImportance.Low,
+          enableWifiLock: true,
+        ),
+      );
+      if (!initialized) return false;
+      return await FlutterBackground.enableBackgroundExecution();
+    } catch (_) { return false; }
+  }
+
   Future<void> _notifySignal(Signal signal) async {
     try {
       await notificationsReady;
@@ -551,16 +587,26 @@ class _OwlHomeState extends State<OwlHome> {
     return 'OWL RESTING - NO SIGNALS';
   }
 
-  void _toggleScan() {
+  Future<void> _toggleScan() async {
     if (scanning) {
-      timer?.cancel(); timer = null;
-      setState(() { scanning = false; status = 'SCANNER PAUSED'; });
-      _hideScannerNotification();
+      _sharedScanTimer?.cancel();
+      _sharedScanTimer = null;
+      await (await SharedPreferences.getInstance()).setBool('scanner_running', false);
+      if (mounted) setState(() { scanning = false; status = 'SCANNER PAUSED'; });
+      await _hideScannerNotification();
+      try { await FlutterBackground.disableBackgroundExecution(); } catch (_) {}
     } else {
-      setState(() { scanning = true; status = sessionStatus; });
+      final ready = await _startBackgroundExecution();
+      if (!ready) {
+        if (mounted) setState(() => status = 'BACKGROUND EXECUTION NOT ENABLED — allow the foreground notification and retry');
+        return;
+      }
+      _scannerOwner = this;
+      await (await SharedPreferences.getInstance()).setBool('scanner_running', true);
+      if (mounted) setState(() { scanning = true; status = sessionStatus; });
       _showScannerNotification();
       _scan();
-      timer = Timer.periodic(const Duration(seconds:60), (_) => _scan());
+      _sharedScanTimer ??= Timer.periodic(const Duration(seconds: 60), (_) => _scannerOwner?._scan());
     }
   }
 
@@ -596,8 +642,7 @@ class _OwlHomeState extends State<OwlHome> {
           }
         } catch (_) {}
       }
-      if (!mounted) return;
-      setState(() {
+      if (mounted) setState(() {
         quotes = q;
         _evaluateOutcomes(q);
         lastScan = DateTime.now();
@@ -610,16 +655,14 @@ class _OwlHomeState extends State<OwlHome> {
     } catch (e) {
       if (mounted) setState(()=>status='DATA ERROR — ${e.toString().replaceFirst('Exception: ','')}');
     } finally {
-      if (mounted) {
-        setState(()=>busy=false);
-        if (scanning) {
+      if (mounted) setState(()=>busy=false);
+      if (scanning) {
           final activeCount = pairs.where((p)=>enabled[p] == true).length;
           final time = DateTime.now().toLocal();
           final stamp = '${time.hour.toString().padLeft(2,'0')}:${time.minute.toString().padLeft(2,'0')}';
           _showScannerNotification(detail: activeCount == 0
               ? 'No market pairs enabled'
               : 'Active • $activeCount pair(s) • Last refresh $stamp • 60-sec cycle');
-        }
       }
     }
   }
