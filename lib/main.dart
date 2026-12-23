@@ -407,6 +407,14 @@ class _OwlHomeState extends State<OwlHome> {
         playSound: true,
         enableVibration: true,
       ));
+      await android.createNotificationChannel(const AndroidNotificationChannel(
+        'dark_owl_status_v1',
+        'Dark Owl Scanner Status',
+        description: 'Persistent status while the market scanner is running',
+        importance: Importance.low,
+        playSound: false,
+        enableVibration: false,
+      ));
       await android.requestNotificationsPermission();
     }
   }
@@ -446,6 +454,43 @@ class _OwlHomeState extends State<OwlHome> {
     } catch (e) {
       if (mounted) setState(() => status = 'SIGNAL SAVED — notification error: $e');
     }
+  }
+
+  Future<void> _showScannerNotification({String? detail}) async {
+    try {
+      await notificationsReady;
+      final active = pairs.where((p) => enabled[p] == true).toList();
+      final body = detail ?? (active.isEmpty
+          ? 'No market pairs enabled'
+          : 'Scanning ${active.join(' • ')} • refresh every 60 seconds');
+      await notifications.show(
+        9001,
+        scanning ? 'DARK OWL — SCANNING ACTIVE' : 'DARK OWL — SCANNER PAUSED',
+        body,
+        const NotificationDetails(android: AndroidNotificationDetails(
+          'dark_owl_status_v1',
+          'Dark Owl Scanner Status',
+          channelDescription: 'Persistent status while the market scanner is running',
+          importance: Importance.low,
+          priority: Priority.low,
+          ongoing: true,
+          autoCancel: false,
+          onlyAlertOnce: true,
+          showWhen: false,
+          category: AndroidNotificationCategory.service,
+          visibility: NotificationVisibility.public,
+        )),
+      );
+    } catch (_) {
+      // Signal alerts remain independent if the status notification cannot be shown.
+    }
+  }
+
+  Future<void> _hideScannerNotification() async {
+    try {
+      await notificationsReady;
+      await notifications.cancel(9001);
+    } catch (_) {}
   }
 
   Future<void> _sendTestNotification() async {
@@ -510,8 +555,10 @@ class _OwlHomeState extends State<OwlHome> {
     if (scanning) {
       timer?.cancel(); timer = null;
       setState(() { scanning = false; status = 'SCANNER PAUSED'; });
+      _hideScannerNotification();
     } else {
       setState(() { scanning = true; status = sessionStatus; });
+      _showScannerNotification();
       _scan();
       timer = Timer.periodic(const Duration(seconds:60), (_) => _scan());
     }
@@ -563,7 +610,17 @@ class _OwlHomeState extends State<OwlHome> {
     } catch (e) {
       if (mounted) setState(()=>status='DATA ERROR — ${e.toString().replaceFirst('Exception: ','')}');
     } finally {
-      if (mounted) setState(()=>busy=false);
+      if (mounted) {
+        setState(()=>busy=false);
+        if (scanning) {
+          final activeCount = pairs.where((p)=>enabled[p] == true).length;
+          final time = DateTime.now().toLocal();
+          final stamp = '${time.hour.toString().padLeft(2,'0')}:${time.minute.toString().padLeft(2,'0')}';
+          _showScannerNotification(detail: activeCount == 0
+              ? 'No market pairs enabled'
+              : 'Active • $activeCount pair(s) • Last refresh $stamp • 60-sec cycle');
+        }
+      }
     }
   }
 
