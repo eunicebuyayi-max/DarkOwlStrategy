@@ -32,9 +32,18 @@ jobs:
           permission = '<uses-permission android:name="android.permission.INTERNET"/>'
           notification_permission = '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
           vibration_permission = '<uses-permission android:name="android.permission.VIBRATE"/>'
-          for item in (permission, notification_permission, vibration_permission):
+          foreground_permission = '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>'
+          data_sync_permission = '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>'
+          wake_lock_permission = '<uses-permission android:name="android.permission.WAKE_LOCK"/>'
+          for item in (permission, notification_permission, vibration_permission, foreground_permission, data_sync_permission, wake_lock_permission):
               if item not in s:
                   s = s.replace('<application', item + '\n    <application', 1)
+          service = '''<service
+              android:name="de.julianassmann.flutter_background.IsolateHolderService"
+              android:exported="false"
+              android:foregroundServiceType="dataSync" />'''
+          if 'de.julianassmann.flutter_background.IsolateHolderService' not in s:
+              s = s.replace('</application>', service + '\\n    </application>', 1)
           p.write_text(s)
           PYMANIFEST
       - name: Enable Android core library desugaring
