@@ -456,7 +456,7 @@ class _OwlHomeState extends State<OwlHome> {
         androidConfig: const FlutterBackgroundAndroidConfig(
           notificationTitle: 'DARK OWL — SCANNING ACTIVE',
           notificationText: 'Market scanner refreshes every 60 seconds',
-          notificationImportance: AndroidNotificationImportance.Low,
+          notificationImportance: AndroidNotificationImportance.normal,
           enableWifiLock: true,
         ),
       );
@@ -613,8 +613,9 @@ class _OwlHomeState extends State<OwlHome> {
   Future<void> _scan() async {
     if (busy) return;
     final active = pairs.where((p)=>enabled[p] == true).toList();
-    if (active.isEmpty) { setState(()=>status='Enable at least one pair in Settings.'); return; }
-    setState(() { busy = true; status = sessionStatus; });
+    if (active.isEmpty) { if (mounted) setState(()=>status='Enable at least one pair in Settings.'); return; }
+    busy = true;
+    if (mounted) setState(() { status = sessionStatus; });
     try {
       final q = await MarketApi.latest(active);
       final newSignals = <Signal>[];
@@ -642,20 +643,20 @@ class _OwlHomeState extends State<OwlHome> {
           }
         } catch (_) {}
       }
-      if (mounted) setState(() {
-        quotes = q;
-        _evaluateOutcomes(q);
-        lastScan = DateTime.now();
-        signals.insertAll(0, newSignals);
-        if (signals.length > 30) signals = signals.take(30).toList();
-        status = newSignals.isNotEmpty ? 'DARK OWL SIGNAL DETECTED' : sessionStatus;
-      });
+      quotes = q;
+      _evaluateOutcomes(q);
+      lastScan = DateTime.now();
+      signals.insertAll(0, newSignals);
+      if (signals.length > 30) signals = signals.take(30).toList();
+      status = newSignals.isNotEmpty ? 'DARK OWL SIGNAL DETECTED' : sessionStatus;
+      if (mounted) setState(() {});
       for (final s in newSignals) { history.insert(0,s); await _notifySignal(s); }
       await _save();
     } catch (e) {
       if (mounted) setState(()=>status='DATA ERROR — ${e.toString().replaceFirst('Exception: ','')}');
     } finally {
-      if (mounted) setState(()=>busy=false);
+      busy = false;
+      if (mounted) setState(() {});
       if (scanning) {
           final activeCount = pairs.where((p)=>enabled[p] == true).length;
           final time = DateTime.now().toLocal();
