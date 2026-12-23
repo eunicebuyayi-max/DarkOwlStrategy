@@ -759,9 +759,13 @@ class _OwlHomeState extends State<OwlHome> {
           final activeCount = pairs.where((p)=>enabled[p] == true).length;
           final time = DateTime.now().toLocal();
           final stamp = '${time.hour.toString().padLeft(2,'0')}:${time.minute.toString().padLeft(2,'0')}';
+          final pairSummary = pairs
+              .where((p) => enabled[p] == true)
+              .map((p) => '$p: ${pairStatus[p] ?? 'WAITING'}')
+              .join('  |  ');
           _showScannerNotification(detail: activeCount == 0
               ? 'No market pairs enabled'
-              : 'Active • $activeCount pair(s) • Last refresh $stamp • 60-sec cycle');
+              : '$pairSummary  •  Updated $stamp  •  60-sec cycle');
       }
     }
   }
