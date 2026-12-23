@@ -379,6 +379,7 @@ class _OwlHomeState extends State<OwlHome> {
   Map<String, bool> enabled = {for (final p in pairs) p:true};
   List<Signal> signals = [], history = [];
   Map<String, double> dayHigh = {}, dayLow = {};
+  Map<String, MarketLevels> levelsByPair = {};
   DateTime? lastScan;
   final Map<String, DateTime> cooldown = {};
 
@@ -485,12 +486,23 @@ class _OwlHomeState extends State<OwlHome> {
     await p.setString('enabled', jsonEncode(enabled));
   }
 
+  // Kenya uses Africa/Nairobi time (UTC+3 year-round).
+  DateTime get eatNow => DateTime.now().toUtc().add(const Duration(hours:3));
+
   bool get inSignalSession {
-    final now = DateTime.now().toUtc().add(const Duration(hours:3));
-    final m = now.hour * 60 + now.minute;
-    return (m >= 240 && m < 540) ||
-           (m >= 600 && m < 780) ||
-           (m >= 900 && m < 1140);
+    final m = eatNow.hour * 60 + eatNow.minute;
+    return m >= 600 && m < 1140; // Signals only 10:00–19:00 EAT.
+  }
+
+  String get sessionStatus {
+    final m = eatNow.hour * 60 + eatNow.minute;
+    if (m >= 1260 || m < 180) return 'OWL SLEEPING'; // 21:00–03:00
+    if (m >= 240 && m < 540) return 'EARLY OWL - WATCHING'; // 04:00–09:00
+    if (m >= 180 && m < 660) return 'SCANNING'; // Asian scan-only; London takes priority at 10:00
+    if (m >= 600 && m < 780) return 'HUNTING - LONDON';
+    if (m >= 900 && m < 1080) return 'HUNTING - BEST TIME';
+    if (m >= 960 && m < 1140) return 'HUNTING - NEW YORK';
+    return 'OWL RESTING - NO SIGNALS';
   }
 
   void _toggleScan() {
@@ -498,7 +510,7 @@ class _OwlHomeState extends State<OwlHome> {
       timer?.cancel(); timer = null;
       setState(() { scanning = false; status = 'SCANNER PAUSED'; });
     } else {
-      setState(() { scanning = true; status = 'OWL IS WATCHING'; });
+      setState(() { scanning = true; status = sessionStatus; });
       _scan();
       timer = Timer.periodic(const Duration(seconds:60), (_) => _scan());
     }
@@ -508,7 +520,7 @@ class _OwlHomeState extends State<OwlHome> {
     if (busy) return;
     final active = pairs.where((p)=>enabled[p] == true).toList();
     if (active.isEmpty) { setState(()=>status='Enable at least one pair in Settings.'); return; }
-    setState(() { busy = true; status = 'Scanning live quotes and M5 candles…'; });
+    setState(() { busy = true; status = sessionStatus; });
     try {
       final q = await MarketApi.latest(active);
       final newSignals = <Signal>[];
@@ -518,8 +530,12 @@ class _OwlHomeState extends State<OwlHome> {
         try {
           final m15 = await MarketApi.candles(pair, '15m');
           final m5 = await MarketApi.candles(pair, '5m');
-          final sig = StrategyEngine.analyse(pair, m15, m5, quote.price);
-          if (sig != null && inSignalSession) {
+          final marketLevels = MarketLevels.fromCandles(m15);
+          levelsByPair[pair] = marketLevels;
+          // Early Owl and Asian hours collect/mark levels only; no signal analysis.
+          final huntingNow = inSignalSession;
+          final sig = huntingNow ? StrategyEngine.analyse(pair, m15, m5, quote.price) : null;
+          if (sig != null && huntingNow) {
             final now = DateTime.now();
             final todayCount = history.where((x) => x.created.year == now.year && x.created.month == now.month && x.created.day == now.day).length + newSignals.length;
             final last = cooldown[pair] ?? history.where((x)=>x.pair==pair).fold<DateTime?>(null,(v,x)=>v==null||x.created.isAfter(v)?x.created:v);
@@ -536,8 +552,7 @@ class _OwlHomeState extends State<OwlHome> {
         lastScan = DateTime.now();
         signals.insertAll(0, newSignals);
         if (signals.length > 30) signals = signals.take(30).toList();
-        status = newSignals.isNotEmpty ? 'DARK OWL SIGNAL DETECTED' :
-          (inSignalSession ? 'OWL WATCHING — no V3 setup confirmed' : 'OWL WATCHING — scan only / outside hunting hours');
+        status = newSignals.isNotEmpty ? 'DARK OWL SIGNAL DETECTED' : sessionStatus;
       });
       for (final s in newSignals) { history.insert(0,s); await _notifySignal(s); }
       await _save();
@@ -580,6 +595,8 @@ class _OwlHomeState extends State<OwlHome> {
     _owlHero(),
     const SizedBox(height:16),
     _statusCard(),
+    const SizedBox(height:12),
+    _levelsCard(),
     const SizedBox(height:16),
     Row(mainAxisAlignment:MainAxisAlignment.spaceBetween, children:[
       const Text('LIVE MARKET',style:TextStyle(color:gold,fontWeight:FontWeight.bold,letterSpacing:1.3)),
@@ -632,6 +649,35 @@ class _OwlHomeState extends State<OwlHome> {
       ))
     ]),
   );
+
+  Widget _levelsCard() {
+    final levels = levelsByPair[selected];
+    final values = levels?.values ?? <String,double>{};
+    Widget levelLine(String name) {
+      final v = values[name];
+      return Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(name,style:const TextStyle(color:Colors.white54,fontSize:10)),
+        const SizedBox(height:3),
+        Text(v == null ? 'Forming / waiting' : fmt(v),style:const TextStyle(color:gold,fontWeight:FontWeight.bold,fontSize:12))
+      ]));
+    }
+    return Container(
+      padding:const EdgeInsets.all(14),
+      decoration:BoxDecoration(color:panel,borderRadius:BorderRadius.circular(13),border:Border.all(color:gold.withOpacity(.22))),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Row(children:[
+          const Expanded(child:Text('KEY LEVELS • EAT',style:TextStyle(color:gold,fontWeight:FontWeight.bold,letterSpacing:1))),
+          Text(selected,style:const TextStyle(color:Colors.white54,fontSize:10))
+        ]),
+        const SizedBox(height:10),
+        Row(children:[levelLine('PDH'),levelLine('PDL')]),
+        const SizedBox(height:10),
+        Row(children:[levelLine('Asian High'),levelLine('Asian Low')]),
+        const SizedBox(height:7),
+        const Text('Levels update with each 60-second market scan.',style:TextStyle(color:Colors.white38,fontSize:10))
+      ])
+    );
+  }
 
   Widget _quoteTile(String p) {
     final q=quotes[p];
@@ -725,11 +771,18 @@ class _OwlHomeState extends State<OwlHome> {
       value:enabled[p]??true,onChanged:(v){setState(()=>enabled[p]=v);_save();}
     )),
     const Divider(color:Colors.white12),
-    const Text('SIGNAL GENERATION WINDOWS (EAT)',style:TextStyle(color:Colors.white54,fontSize:11,letterSpacing:1)),
+    const Text('DARK OWL SCHEDULE (AFRICA/NAIROBI • EAT)',style:TextStyle(color:Colors.white54,fontSize:11,letterSpacing:1)),
     const SizedBox(height:8),
-    const ListTile(contentPadding:EdgeInsets.zero,title:Text('Early morning'),subtitle:Text('04:00 – 09:00'),trailing:Icon(Icons.check_circle,color:green)),
-    const ListTile(contentPadding:EdgeInsets.zero,title:Text('London'),subtitle:Text('10:00 – 13:00'),trailing:Icon(Icons.check_circle,color:green)),
-    const ListTile(contentPadding:EdgeInsets.zero,title:Text('Afternoon / New York'),subtitle:Text('15:00 – 19:00'),trailing:Icon(Icons.check_circle,color:green)),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('Early Owl — WATCH & MARK ONLY'),subtitle:Text('04:00 – 09:00 • Asian High/Low forming + PDH/PDL • NO SIGNALS')),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('Asian — SCAN ONLY'),subtitle:Text('03:00 – 11:00 • NO SIGNALS')),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('London Kill Zone — ACTIVE HUNTING'),subtitle:Text('10:00 – 13:00 • Signals allowed')),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('London–NY Overlap — BEST TIME'),subtitle:Text('15:00 – 18:00 • Signals allowed')),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('New York Kill Zone — ACTIVE HUNTING'),subtitle:Text('16:00 – 19:00 • Signals allowed')),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('Night — OWL SLEEPS'),subtitle:Text('21:00 – 03:00 • NO SIGNALS')),
+    const Divider(color:Colors.white12),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('Signal limit'),subtitle:Text('Maximum 3 signals per EAT calendar day')),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('Signal hours'),subtitle:Text('ONLY 10:00 – 19:00 EAT')),
+    const ListTile(contentPadding:EdgeInsets.zero,title:Text('Timezone'),subtitle:Text('Africa/Nairobi (EAT, UTC+3)')),
     const Divider(color:Colors.white12),
     const ListTile(contentPadding:EdgeInsets.zero,title:Text('Scan frequency'),subtitle:Text('Every 60 seconds while scanner is active')),
     const ListTile(contentPadding:EdgeInsets.zero,title:Text('Signal cooldown'),subtitle:Text('1 hour per pair')),
