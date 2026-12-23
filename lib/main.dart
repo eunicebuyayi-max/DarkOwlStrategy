@@ -41,14 +41,35 @@ class Candle {
   Candle(this.time, this.open, this.high, this.low, this.close);
   factory Candle.fromJson(Map<String, dynamic> j) {
     double n(dynamic v) => v is num ? v.toDouble() : double.parse('$v');
-    final t = j['time'] ?? j['timestamp'] ?? j['date'];
+    // BiQuote OHLC uses openTime (Unix milliseconds). Never substitute "now":
+    // that makes a missing timestamp look like an unfinished candle.
+    final t = j['openTime'] ?? j['open_time'] ?? j['time'] ?? j['timestamp'] ?? j['date'];
+    if (t == null) throw const FormatException('Candle timestamp is missing.');
     DateTime dt;
     if (t is num) {
-      dt = DateTime.fromMillisecondsSinceEpoch(t > 9999999999 ? t.toInt() : (t * 1000).toInt(), isUtc: true);
+      dt = DateTime.fromMillisecondsSinceEpoch(
+        t > 9999999999 ? t.toInt() : (t * 1000).toInt(), isUtc: true);
     } else {
-      dt = DateTime.tryParse('$t') ?? DateTime.now().toUtc();
+      final raw = '$t'.trim();
+      final numeric = num.tryParse(raw);
+      if (numeric != null) {
+        dt = DateTime.fromMillisecondsSinceEpoch(
+          numeric > 9999999999 ? numeric.toInt() : (numeric * 1000).toInt(), isUtc: true);
+      } else {
+        final parsed = DateTime.tryParse(raw);
+        if (parsed == null) throw FormatException('Invalid candle timestamp: $raw');
+        dt = parsed.toUtc();
+      }
     }
-    return Candle(dt, n(j['open']), n(j['high']), n(j['low']), n(j['close']));
+    final candle = Candle(dt, n(j['open'] ?? j['o']), n(j['high'] ?? j['h']),
+        n(j['low'] ?? j['l']), n(j['close'] ?? j['c']));
+    if (![candle.open, candle.high, candle.low, candle.close].every((v) => v.isFinite) ||
+        candle.high < candle.low || candle.high < candle.open ||
+        candle.high < candle.close || candle.low > candle.open ||
+        candle.low > candle.close) {
+      throw const FormatException('Invalid OHLC candle values.');
+    }
+    return candle;
   }
 }
 
@@ -167,8 +188,23 @@ class MarketApi {
     final res = await http.get(uri).timeout(const Duration(seconds: 12));
     if (res.statusCode != 200) throw Exception('Candle server HTTP ${res.statusCode}');
     final decoded = jsonDecode(res.body);
-    final rows = decoded is List ? decoded : (decoded is Map ? (decoded['data'] ?? decoded['candles'] ?? decoded['ohlc'] ?? []) : []);
-    if (rows is! List) throw Exception('Unexpected candle response.');
+    dynamic rows = decoded;
+    for (var depth = 0; depth < 4 && rows is Map; depth++) {
+      final map = Map<String, dynamic>.from(rows);
+      dynamic next;
+      for (final key in ['data', 'candles', 'ohlc', 'bars', 'result']) {
+        if (map.containsKey(key)) { next = map[key]; break; }
+      }
+      if (next == null) break;
+      rows = next;
+    }
+    if (rows is Map) {
+      final map = Map<String, dynamic>.from(rows);
+      for (final key in ['data', 'candles', 'ohlc', 'bars']) {
+        if (map[key] is List) { rows = map[key]; break; }
+      }
+    }
+    if (rows is! List) throw Exception('Unexpected $interval candle response format for $symbol.');
     final out = <Candle>[];
     for (final e in rows) {
       if (e is Map) {
@@ -276,21 +312,38 @@ class StrategyEngine {
     final engulf=prev!=null && prev.close>prev.open && c.close<prev.open && c.open>prev.close;
     return engulf || (upper>=body*1.5 && (c.close-c.low)<=range*.25);
   }
+  static String lastReason = 'Not analysed';
+
   static Signal? analyse(String pair,List<Candle> m15,List<Candle> m5,double price) {
-    if(m15.length<35 || m5.length<45) return null;
+    lastReason = 'Checking market structure';
+    if(m15.length<35 || m5.length<45) {
+      lastReason = 'Insufficient history: need 35 M15 and 45 M5 candles';
+      return null;
+    }
     final now=DateTime.now().toUtc();
     final closed15=m15.where((c)=>c.time.toUtc().add(const Duration(minutes:15)).isBefore(now) || c.time.toUtc().add(const Duration(minutes:15)).isAtSameMomentAs(now)).toList();
     final closed5=m5.where((c)=>c.time.toUtc().add(const Duration(minutes:5)).isBefore(now) || c.time.toUtc().add(const Duration(minutes:5)).isAtSameMomentAs(now)).toList();
-    if(closed15.length<30 || closed5.length<35) return null;
+    if(closed15.length<30 || closed5.length<35) {
+      lastReason = 'Insufficient CLOSED candles: need 30 M15 and 35 M5';
+      return null;
+    }
     final levels=MarketLevels.fromCandles(closed15.length>250?closed15.sublist(closed15.length-250):closed15);
     final highs=_swingHighs(closed15), lows=_swingLows(closed15);
-    if(highs.length<2 || lows.length<2) return null;
+    if(highs.length<2 || lows.length<2) {
+      lastReason = 'Waiting for two confirmed M15 swing highs and lows';
+      return null;
+    }
     final h1=closed15[highs[highs.length-1]].high, h0=closed15[highs[highs.length-2]].high;
     final l1=closed15[lows[lows.length-1]].low, l0=closed15[lows[lows.length-2]].low;
     final bullish=h1>h0 && l1>l0;
     final bearish=h1<h0 && l1<l0;
-    if(!bullish && !bearish) return null;
+    if(!bullish && !bearish) {
+      lastReason = 'M15 has no confirmed HH/HL or LH/LL direction';
+      return null;
+    }
 
+    var sawSweep = false, sawChoch = false, sawBos = false;
+    var sawZone = false, sawRetest = false, sawRejection = false;
     final b=closed5.length>100?closed5.sublist(closed5.length-100):closed5;
     final last=b.last, prev=b.length>1?b[b.length-2]:null;
     final levelMap=levels.values;
@@ -308,23 +361,30 @@ class StrategyEngine {
         final sweep=b[si];
         final swept=supports.where((e)=>sweep.low<e.value && sweep.close>e.value).toList();
         if(swept.isEmpty) continue;
+        sawSweep = true;
         final priorHighs=_swingHighs(b.sublist(0,si));
         if(priorHighs.isEmpty) continue;
         final chochLevel=b[priorHighs.last].high;
         int ci=-1;
         for(int j=si+1;j<b.length-5;j++) { if(b[j].close>chochLevel){ci=j;break;} }
         if(ci<0) continue;
+        sawChoch = true;
         final bosLevel=b[ci].high;
         int bi=-1;
         for(int j=ci+1;j<b.length-3;j++) { if(b[j].close>bosLevel){bi=j;break;} }
         if(bi<0) continue;
+        sawBos = true;
         for(int gi=math.max(2,si-20).toInt();gi<ci;gi++) {
           final upper=b[gi-2].low, lower=b[gi].high;
           if(upper<=lower) continue;
           final flipped=b.skip(gi+1).take(ci-gi).any((c)=>c.close>upper);
           if(!flipped) continue;
+          sawZone = true;
           final touched=last.low<=upper && last.high>=lower;
-          if(!touched || !_bullReject(last,prev) || last.close<upper) continue;
+          if(!touched) continue;
+          sawRetest = true;
+          if(!_bullReject(last,prev) || last.close<upper) continue;
+          sawRejection = true;
           final stop=sweep.low-(sweep.high-sweep.low)*.10, entry=last.close, risk=entry-stop;
           if(risk<=0) continue;
           final above=resistances.map((e)=>e.value).where((v)=>v>entry).toList()..sort();
@@ -338,23 +398,30 @@ class StrategyEngine {
         final sweep=b[si];
         final swept=resistances.where((e)=>sweep.high>e.value && sweep.close<e.value).toList();
         if(swept.isEmpty) continue;
+        sawSweep = true;
         final priorLows=_swingLows(b.sublist(0,si));
         if(priorLows.isEmpty) continue;
         final chochLevel=b[priorLows.last].low;
         int ci=-1;
         for(int j=si+1;j<b.length-5;j++) { if(b[j].close<chochLevel){ci=j;break;} }
         if(ci<0) continue;
+        sawChoch = true;
         final bosLevel=b[ci].low;
         int bi=-1;
         for(int j=ci+1;j<b.length-3;j++) { if(b[j].close<bosLevel){bi=j;break;} }
         if(bi<0) continue;
+        sawBos = true;
         for(int gi=math.max(2,si-20);gi<ci;gi++) {
           final lower=b[gi-2].high, upper=b[gi].low;
           if(lower>=upper) continue;
           final flipped=b.skip(gi+1).take(ci-gi).any((c)=>c.close<lower);
           if(!flipped) continue;
+          sawZone = true;
           final touched=last.high>=lower && last.low<=upper;
-          if(!touched || !_bearReject(last,prev) || last.close>lower) continue;
+          if(!touched) continue;
+          sawRetest = true;
+          if(!_bearReject(last,prev) || last.close>lower) continue;
+          sawRejection = true;
           final stop=sweep.high+(sweep.high-sweep.low)*.10, entry=last.close, risk=stop-entry;
           if(risk<=0) continue;
           final below=supports.map((e)=>e.value).where((v)=>v<entry).toList()..sort((a,b)=>b.compareTo(a));
@@ -363,6 +430,19 @@ class StrategyEngine {
         }
       }
     }
+    lastReason = !sawSweep
+        ? 'No M5 liquidity sweep of a tracked PD/session/swing level'
+        : !sawChoch
+            ? 'Sweep found; waiting for M5 CHoCH'
+            : !sawBos
+                ? 'CHoCH found; waiting for a second M5 BOS close'
+                : !sawZone
+                    ? 'BOS found; waiting for a valid inverted FVG zone'
+                    : !sawRetest
+                        ? 'iFVG found; price has not retested the zone'
+                        : !sawRejection
+                            ? 'Zone retested; waiting for a confirmed rejection candle'
+                            : 'Setup did not pass final risk checks';
     return null;
   }
 }
@@ -380,6 +460,7 @@ class _OwlHomeState extends State<OwlHome> {
   String status = 'READY — waiting for scan';
   String selected = 'XAUUSD';
   Map<String, Quote> quotes = {};
+  final Map<String, String> pairStatus = {for (final p in pairs) p:'NOT SCANNED'};
   Map<String, bool> enabled = {for (final p in pairs) p:true};
   List<Signal> signals = [], history = [];
   Map<String, double> dayHigh = {}, dayLow = {};
@@ -621,8 +702,12 @@ class _OwlHomeState extends State<OwlHome> {
       final newSignals = <Signal>[];
       for (final pair in active) {
         final quote = q[pair];
-        if (quote == null) continue;
+        if (quote == null) {
+          pairStatus[pair] = 'QUOTE MISSING — check provider symbol/feed';
+          continue;
+        }
         try {
+          pairStatus[pair] = 'FETCHING M15 + M5';
           final m15 = await MarketApi.candles(pair, '15m');
           final m5 = await MarketApi.candles(pair, '5m');
           final marketLevels = MarketLevels.fromCandles(m15);
@@ -630,6 +715,11 @@ class _OwlHomeState extends State<OwlHome> {
           // Early Owl and Asian hours collect/mark levels only; no signal analysis.
           final huntingNow = inSignalSession;
           final sig = huntingNow ? StrategyEngine.analyse(pair, m15, m5, quote.price) : null;
+          if (!huntingNow) {
+            pairStatus[pair] = 'SESSION CLOSED — scan/mark only';
+          } else if (sig == null) {
+            pairStatus[pair] = 'WAIT — ${StrategyEngine.lastReason}';
+          }
           if (sig != null && huntingNow) {
             final now = eatNow;
             final todayCount = history.where((x) {
@@ -637,11 +727,19 @@ class _OwlHomeState extends State<OwlHome> {
               return createdEat.year == now.year && createdEat.month == now.month && createdEat.day == now.day;
             }).length + newSignals.length;
             final last = cooldown[pair] ?? history.where((x)=>x.pair==pair).fold<DateTime?>(null,(v,x)=>v==null||x.created.isAfter(v)?x.created:v);
-            if (todayCount < 3 && (last == null || now.difference(last).inMinutes >= 60)) {
-              newSignals.add(sig); cooldown[pair] = now;
+            if (todayCount >= 3) {
+              pairStatus[pair] = 'BLOCKED — daily signal limit reached';
+            } else if (last != null && now.difference(last).inMinutes < 60) {
+              pairStatus[pair] = 'BLOCKED — pair cooldown';
+            } else {
+              newSignals.add(sig);
+              cooldown[pair] = now;
+              pairStatus[pair] = 'SIGNAL READY — ${sig.side}';
             }
           }
-        } catch (_) {}
+        } catch (e) {
+          pairStatus[pair] = 'DATA ERROR — ${e.toString().replaceFirst('Exception: ', '')}';
+        }
       }
       quotes = q;
       _evaluateOutcomes(q);
@@ -794,7 +892,15 @@ class _OwlHomeState extends State<OwlHome> {
       onTap:()=>setState(()=>selected=p),
       leading:Icon(p=='XAUUSD'?Icons.diamond_outlined:Icons.show_chart,color:gold),
       title:Text(p,style:const TextStyle(fontWeight:FontWeight.bold)),
-      subtitle:Text(q==null?'Waiting for quote':'Live quote • ${TimeOfDay.fromDateTime(q.time).format(context)}',style:const TextStyle(color:Colors.white38,fontSize:11)),
+      subtitle:Text(
+        '${q==null ? 'Waiting for quote' : 'Live quote • ${TimeOfDay.fromDateTime(q.time).format(context)}'}\n${pairStatus[p] ?? 'NOT SCANNED'}',
+        maxLines:3, overflow:TextOverflow.ellipsis,
+        style:TextStyle(
+          color:(pairStatus[p] ?? '').startsWith('DATA ERROR') || (pairStatus[p] ?? '').startsWith('QUOTE MISSING')
+              ? red : Colors.white54,
+          fontSize:10,
+        ),
+      ),
       trailing:Text(q==null?'—':fmt(q.price),style:const TextStyle(color:gold,fontWeight:FontWeight.bold,fontSize:16)),
     ));
   }
