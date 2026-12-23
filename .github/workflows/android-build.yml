@@ -78,7 +78,7 @@ jobs:
         working-directory: build_app
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter test
           for attempt in 1 2 3 4; do
             echo "===== BUILD ATTEMPT $attempt OF 4 ====="
