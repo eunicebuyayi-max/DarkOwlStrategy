@@ -25,6 +25,7 @@ jobs:
           cp pubspec.yaml build_app/pubspec.yaml
           rm -rf build_app/lib
           cp -R lib build_app/lib
+          if [ -d test ]; then cp -R test build_app/test; fi
           python - <<'PYMANIFEST'
           from pathlib import Path
           p = Path("build_app/android/app/src/main/AndroidManifest.xml")
@@ -76,6 +77,8 @@ jobs:
         working-directory: build_app
         run: |
           flutter pub get
+          flutter analyze
+          flutter test
           for attempt in 1 2 3 4; do
             echo "===== BUILD ATTEMPT $attempt OF 4 ====="
             if flutter build apk --release; then
