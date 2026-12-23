@@ -33,15 +33,19 @@ jobs:
           notification_permission = '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
           vibration_permission = '<uses-permission android:name="android.permission.VIBRATE"/>'
           foreground_permission = '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>'
-          data_sync_permission = '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>'
+          special_use_permission = '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>'
           wake_lock_permission = '<uses-permission android:name="android.permission.WAKE_LOCK"/>'
-          for item in (permission, notification_permission, vibration_permission, foreground_permission, data_sync_permission, wake_lock_permission):
+          for item in (permission, notification_permission, vibration_permission, foreground_permission, special_use_permission, wake_lock_permission):
               if item not in s:
                   s = s.replace('<application', item + '\n    <application', 1)
           service = '''<service
               android:name="de.julianassmann.flutter_background.IsolateHolderService"
               android:exported="false"
-              android:foregroundServiceType="dataSync" />'''
+              android:foregroundServiceType="specialUse">
+              <property
+                  android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                  android:value="Continuous user-requested financial market price monitoring and trading-signal alerts" />
+          </service>'''
           if 'de.julianassmann.flutter_background.IsolateHolderService' not in s:
               s = s.replace('</application>', service + '\\n    </application>', 1)
           p.write_text(s)
