@@ -971,8 +971,12 @@ class _OwlHomeState extends State<OwlHome> {
         Row(children:[levelLine('PDH'),levelLine('PDL')]),
         const SizedBox(height:10),
         Row(children:[levelLine('Asian High'),levelLine('Asian Low')]),
-        const SizedBox(height:7),
-        const Text('Levels update with each 60-second market scan.',style:TextStyle(color:Colors.white38,fontSize:10))
+        const SizedBox(height:10),
+        Row(children:[levelLine('London High'),levelLine('London Low')]),
+        const SizedBox(height:10),
+        Row(children:[levelLine('New York High'),levelLine('New York Low')]),
+        const SizedBox(height:8),
+        const Text('PDH/PDL and session ranges update with each 60-second market scan. Session levels are liquidity references, not standalone entry signals.',style:TextStyle(color:Colors.white38,fontSize:10))
       ])
     );
   }
