@@ -316,7 +316,7 @@ class StrategyEngine {
 
   // Quasimodo (QML) reversal route. It is an additional route; the original
   // sweep -> CHoCH -> BOS -> iFVG route below remains unchanged.
-  static Signal? _qmlSignal(String pair, List<Candle> b, bool bullish, bool bearish) {
+  static Signal? _qmlSignal(String pair, List<Candle> b, bool bullish, bool bearish, MarketLevels levels) {
     if (b.length < 35) return null;
     final pivots = <MapEntry<String,int>>[
       ..._swingLows(b).map((i) => MapEntry('L', i)),
@@ -350,6 +350,12 @@ class StrategyEngine {
         final neckline = math.max(b[p[1].value].high, b[p[3].value].high).toDouble();
         final rightLow = b[p[4].value].low;
         if (!(headLow < leftLow && rightLow > headLow && rightLow < neckline)) continue;
+        // The QML head must sweep and reclaim a mapped institutional/session low.
+        final headCandle = b[p[2].value];
+        final sweptLow = levels.values.entries.where((e) =>
+          e.key.endsWith('Low') && headCandle.low < e.value && headCandle.close > e.value).toList();
+        if (sweptLow.isEmpty) continue;
+        final liquidityName = sweptLow.first.key;
         // Require a completed-candle neckline break AFTER the right shoulder,
         // followed by a later retest/rejection on the latest closed candle.
         var brokeNeckline = false;
@@ -363,7 +369,7 @@ class StrategyEngine {
             (b[p[4].value].high - b[p[4].value].low) * .10;
         final risk = entry - stop;
         if (risk <= 0) continue;
-        return Signal(pair: pair, side: 'BUY', level: 'BULLISH QML NECKLINE',
+        return Signal(pair: pair, side: 'BUY', level: 'BULLISH QML • $liquidityName SWEEP',
           entry: entry, stop: stop, target1: entry + risk * 2,
           target2: entry + risk * 3,
           setup: 'Bullish QML: lower-low head → higher right shoulder → neckline break → retest → bullish rejection',
@@ -381,6 +387,12 @@ class StrategyEngine {
         final neckline = math.min(b[p[1].value].low, b[p[3].value].low).toDouble();
         final rightHigh = b[p[4].value].high;
         if (!(headHigh > leftHigh && rightHigh < headHigh && rightHigh > neckline)) continue;
+        // The QML head must sweep and reclaim a mapped institutional/session high.
+        final headCandle = b[p[2].value];
+        final sweptHigh = levels.values.entries.where((e) =>
+          e.key.endsWith('High') && headCandle.high > e.value && headCandle.close < e.value).toList();
+        if (sweptHigh.isEmpty) continue;
+        final liquidityName = sweptHigh.first.key;
         var brokeNeckline = false;
         for (int j = p[4].value + 1; j < b.length - 1; j++) {
           if (b[j].close < neckline) { brokeNeckline = true; break; }
@@ -392,7 +404,7 @@ class StrategyEngine {
             (b[p[4].value].high - b[p[4].value].low) * .10;
         final risk = stop - entry;
         if (risk <= 0) continue;
-        return Signal(pair: pair, side: 'SELL', level: 'BEARISH QML NECKLINE',
+        return Signal(pair: pair, side: 'SELL', level: 'BEARISH QML • $liquidityName SWEEP',
           entry: entry, stop: stop, target1: entry - risk * 2,
           target2: entry - risk * 3,
           setup: 'Bearish QML: higher-high head → lower right shoulder → neckline break → retest → bearish rejection',
@@ -439,7 +451,7 @@ class StrategyEngine {
     var sawZone = false, sawRetest = false, sawRejection = false;
     final b=closed5.length>100?closed5.sublist(closed5.length-100):closed5;
     final last=b.last, prev=b.length>1?b[b.length-2]:null;
-    final qmlSignal = _qmlSignal(pair, b, bullish, bearish);
+    final qmlSignal = _qmlSignal(pair, b, bullish, bearish, levels);
     if (qmlSignal != null) return qmlSignal;
     final levelMap=levels.values;
     // Include confirmed M5 swing liquidity as well as higher-timeframe levels.
