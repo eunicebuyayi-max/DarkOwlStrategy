@@ -335,10 +335,15 @@ class StrategyEngine {
     }
     final h1=closed15[highs[highs.length-1]].high, h0=closed15[highs[highs.length-2]].high;
     final l1=closed15[lows[lows.length-1]].low, l0=closed15[lows[lows.length-2]].low;
-    final bullish=h1>h0 && l1>l0;
-    final bearish=h1<h0 && l1<l0;
+    // Confirm direction from either a completed HH/HL or LH/LL sequence,
+    // or a completed M15 candle closing beyond the latest confirmed swing.
+    // The breakout alternative avoids remaining directionless during a valid
+    // structure break while still requiring a closed candle (never live price).
+    final lastM15Close=closed15.last.close;
+    final bullish=(h1>h0 && l1>l0) || lastM15Close>h1;
+    final bearish=(h1<h0 && l1<l0) || lastM15Close<l1;
     if(!bullish && !bearish) {
-      lastReason = 'M15 has no confirmed HH/HL or LH/LL direction';
+      lastReason = 'M15 has no HH/HL, LH/LL, or confirmed swing-break close';
       return null;
     }
 
