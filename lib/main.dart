@@ -314,6 +314,94 @@ class StrategyEngine {
   }
   static String lastReason = 'Not analysed';
 
+  // Quasimodo (QML) reversal route. It is an additional route; the original
+  // sweep -> CHoCH -> BOS -> iFVG route below remains unchanged.
+  static Signal? _qmlSignal(String pair, List<Candle> b, bool bullish, bool bearish) {
+    if (b.length < 35) return null;
+    final pivots = <MapEntry<String,int>>[
+      ..._swingLows(b).map((i) => MapEntry('L', i)),
+      ..._swingHighs(b).map((i) => MapEntry('H', i)),
+    ]..sort((a, z) => a.value.compareTo(z.value));
+
+    // Keep an alternating pivot sequence; for consecutive pivots of the same
+    // type retain the more extreme one.
+    final alternating = <MapEntry<String,int>>[];
+    for (final p in pivots) {
+      if (alternating.isEmpty || alternating.last.key != p.key) {
+        alternating.add(p);
+      } else {
+        final old = alternating.last.value;
+        final moreExtreme = p.key == 'H' ? b[p.value].high > b[old].high
+                                         : b[p.value].low < b[old].low;
+        if (moreExtreme) alternating[alternating.length - 1] = p;
+      }
+    }
+
+    final last = b.last;
+    final prev = b.length > 1 ? b[b.length - 2] : null;
+
+    if (bullish) {
+      for (int i = alternating.length - 5; i >= 0; i--) {
+        final p = alternating.sublist(i, i + 5);
+        if (p[0].key != 'L' || p[1].key != 'H' || p[2].key != 'L' ||
+            p[3].key != 'H' || p[4].key != 'L') continue;
+        final leftLow = b[p[0].value].low;
+        final headLow = b[p[2].value].low;
+        final neckline = math.max(b[p[1].value].high, b[p[3].value].high).toDouble();
+        final rightLow = b[p[4].value].low;
+        if (!(headLow < leftLow && rightLow > headLow && rightLow < neckline)) continue;
+        // Require a completed-candle neckline break AFTER the right shoulder,
+        // followed by a later retest/rejection on the latest closed candle.
+        var brokeNeckline = false;
+        for (int j = p[4].value + 1; j < b.length - 1; j++) {
+          if (b[j].close > neckline) { brokeNeckline = true; break; }
+        }
+        if (!brokeNeckline || last.low > neckline || last.high < neckline ||
+            last.close <= neckline || !_bullReject(last, prev)) continue;
+        final entry = last.close;
+        final stop = math.min(rightLow, headLow) -
+            (b[p[4].value].high - b[p[4].value].low) * .10;
+        final risk = entry - stop;
+        if (risk <= 0) continue;
+        return Signal(pair: pair, side: 'BUY', level: 'BULLISH QML NECKLINE',
+          entry: entry, stop: stop, target1: entry + risk * 2,
+          target2: entry + risk * 3,
+          setup: 'Bullish QML: lower-low head → higher right shoulder → neckline break → retest → bullish rejection',
+          confidence: 'M15 BULLISH • M5 QML CONFIRMED', created: last.time.toLocal());
+      }
+    }
+
+    if (bearish) {
+      for (int i = alternating.length - 5; i >= 0; i--) {
+        final p = alternating.sublist(i, i + 5);
+        if (p[0].key != 'H' || p[1].key != 'L' || p[2].key != 'H' ||
+            p[3].key != 'L' || p[4].key != 'H') continue;
+        final leftHigh = b[p[0].value].high;
+        final headHigh = b[p[2].value].high;
+        final neckline = math.min(b[p[1].value].low, b[p[3].value].low).toDouble();
+        final rightHigh = b[p[4].value].high;
+        if (!(headHigh > leftHigh && rightHigh < headHigh && rightHigh > neckline)) continue;
+        var brokeNeckline = false;
+        for (int j = p[4].value + 1; j < b.length - 1; j++) {
+          if (b[j].close < neckline) { brokeNeckline = true; break; }
+        }
+        if (!brokeNeckline || last.high < neckline || last.low > neckline ||
+            last.close >= neckline || !_bearReject(last, prev)) continue;
+        final entry = last.close;
+        final stop = math.max(rightHigh, headHigh) +
+            (b[p[4].value].high - b[p[4].value].low) * .10;
+        final risk = stop - entry;
+        if (risk <= 0) continue;
+        return Signal(pair: pair, side: 'SELL', level: 'BEARISH QML NECKLINE',
+          entry: entry, stop: stop, target1: entry - risk * 2,
+          target2: entry - risk * 3,
+          setup: 'Bearish QML: higher-high head → lower right shoulder → neckline break → retest → bearish rejection',
+          confidence: 'M15 BEARISH • M5 QML CONFIRMED', created: last.time.toLocal());
+      }
+    }
+    return null;
+  }
+
   static Signal? analyse(String pair,List<Candle> m15,List<Candle> m5,double price) {
     lastReason = 'Checking market structure';
     if(m15.length<35 || m5.length<45) {
@@ -351,6 +439,8 @@ class StrategyEngine {
     var sawZone = false, sawRetest = false, sawRejection = false;
     final b=closed5.length>100?closed5.sublist(closed5.length-100):closed5;
     final last=b.last, prev=b.length>1?b[b.length-2]:null;
+    final qmlSignal = _qmlSignal(pair, b, bullish, bearish);
+    if (qmlSignal != null) return qmlSignal;
     final levelMap=levels.values;
     // Include confirmed M5 swing liquidity as well as higher-timeframe levels.
     // These are completed-candle pivots only; the M15 bias and all later
