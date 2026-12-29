@@ -347,13 +347,20 @@ class StrategyEngine {
     final b=closed5.length>100?closed5.sublist(closed5.length-100):closed5;
     final last=b.last, prev=b.length>1?b[b.length-2]:null;
     final levelMap=levels.values;
+    // Include confirmed M5 swing liquidity as well as higher-timeframe levels.
+    // These are completed-candle pivots only; the M15 bias and all later
+    // CHoCH/BOS/iFVG/retest/rejection confirmations remain mandatory.
+    final m5SwingHighs=_swingHighs(b);
+    final m5SwingLows=_swingLows(b);
     final supports=<MapEntry<String,double>>[
       ...levelMap.entries.where((e)=>e.key.endsWith('Low')),
-      ...lows.reversed.take(5).map((i)=>MapEntry('M15 Support',closed15[i].low))
+      ...lows.reversed.take(5).map((i)=>MapEntry('M15 Support',closed15[i].low)),
+      ...m5SwingLows.reversed.take(8).map((i)=>MapEntry('M5 Swing Low',b[i].low))
     ];
     final resistances=<MapEntry<String,double>>[
       ...levelMap.entries.where((e)=>e.key.endsWith('High')),
-      ...highs.reversed.take(5).map((i)=>MapEntry('M15 Resistance',closed15[i].high))
+      ...highs.reversed.take(5).map((i)=>MapEntry('M15 Resistance',closed15[i].high)),
+      ...m5SwingHighs.reversed.take(8).map((i)=>MapEntry('M5 Swing High',b[i].high))
     ];
     final recentStart=math.max(5,b.length-30).toInt();
     if(bullish) {
